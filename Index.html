@@ -221,7 +221,7 @@ const ICON = {
 const S = {
   belege: [], personen: [], kategorien: [], hatKey: false, model: '', ordnerUrl: '', tabelleUrl: '', appVersion: '',
   tab: 'erfassen', capture: null,
-  filter: { q: '', zeitraum: 'alle', kat: '', person: '', pruefen: false, garantie: false, offen: false, steuer: false, erst: false },
+  filter: { q: '', zeitraum: 'alle', kat: '', person: '', pruefen: false, garantie: false, offen: false, steuer: false, erst: false, firma: false, weg: false },
   dash: { jahr: new Date().getFullYear(), person: '', monat: null, hidden: loadHidden() }
 };
 
@@ -256,6 +256,11 @@ function numDe(n) { return n == null || n === '' ? '' : (typeof n === 'number' ?
 function katColor(k) { const i = S.kategorien.indexOf(k); return PALETTE[(i < 0 ? S.kategorien.length : i) % PALETTE.length]; }
 function istAlle(pers) { return S.personen.length > 1 && S.personen.every(p => pers.includes(p)); }
 function netto(b) { return b.retoure === 'komplett' ? 0 : Math.max(0, Math.round(((b.betrag || 0) - (b.erstattet || 0)) * 100) / 100); }
+/* Firmenbelege (z. B. Tanken): zahlt die Firma – zählen nicht zu den Ausgaben, 6 Monate aufbewahren */
+const FIRMA_KAT = 'Tanken', FIRMA_MONATE = 6;
+function istFirma(b) { return b.firma === true || b.firma === 'ja' || (b.firma !== false && b.firma !== 'nein' && b.kategorie === FIRMA_KAT); }
+function aufbewahrenBis(b) { if (!b.datum) return ''; const [y, m, d] = b.datum.split('-').map(Number); return toIso(new Date(y, m - 1 + FIRMA_MONATE, d)); }
+function kannWeg(b) { return !b._pending && istFirma(b) && !!b.datum && aufbewahrenBis(b) < todayIso(); }
 function personText(v) { const p = personList(v); return istAlle(p) ? 'Alle' : p.join(', '); }
 function errMsg(e) { return (e && (e.message || e.toString())) || 'Unbekannter Fehler'; }
 
@@ -335,6 +340,7 @@ function formHtml(d, mode) {
   <p class="hint kb-hint" ${d.steuer === 'Kinderbetreuung' ? '' : 'hidden'}>Unter „Für wen“ das betreute Kind auswählen. Essensgeld ist nicht absetzbar – falls auf der Rechnung, bitte in der Notiz vermerken.</p>
   <p class="hint warn bar-hint" hidden>Bar bezahlte Rechnungen erkennt das Finanzamt hier nicht an – bitte überweisen.</p>
   <div class="toggles">
+    ${toggle('firma', 'Firma zahlt', 'Zählt nicht zu deinen Ausgaben · 6 Monate aufbewahren', istFirma(d))}
     ${toggle('original_aufheben', 'Original aufheben', 'Thermopapier verblasst – Papierbon zusätzlich behalten', !!d.original_aufheben)}
     ${toggle('inventar', 'Hausrat-Inventar', 'Für die Inventarliste der Versicherung', !!d.inventar)}
     ${mode === 'edit' ? toggle('geprueft', 'Geprüft', 'Beim Speichern als geprüft markieren – ausschalten, um ihn auf der Prüfliste zu lassen', true) : ''}
@@ -366,6 +372,9 @@ function wireForm(root, excludeId) {
     barHint();
   });
   f('bezahlt').addEventListener('change', () => { $('.faellig', root).hidden = f('bezahlt').checked; });
+  // „Firma zahlt“ folgt der Kategorie (Tanken = an), solange der Schalter nicht selbst umgelegt wurde
+  f('firma').addEventListener('change', () => { f('firma').dataset.manuell = '1'; });
+  f('kategorie').addEventListener('change', () => { if (!f('firma').dataset.manuell) f('firma').checked = f('kategorie').value === FIRMA_KAT; });
   f('zahlungsart').addEventListener('change', barHint);
   const retSync = () => {
     const v = f('retoure').value;
@@ -415,6 +424,7 @@ function readForm(root) {
     erstattung_status: f('retoure').value ? f('erstattung_status').value : '',
     faellig_am: f('bezahlt').checked ? '' : f('faellig_am').value,
     original_aufheben: f('original_aufheben').checked,
+    firma: f('firma').checked,
     inventar: f('inventar').checked,
     notiz: f('notiz').value.trim()
   };
@@ -467,6 +477,7 @@ function renderErfassen() {
   const offen = S.belege.filter(b => b.status === 'zu prüfen').length;
   const unbez = S.belege.filter(b => b.bezahlt === false);
   const ueberf = unbez.filter(b => b.faellig_am && b.faellig_am < todayIso()).length;
+  const weg = S.belege.filter(kannWeg).length;
   const recent = [...S.belege].sort((a, b) => (b.erfasst_am || '').localeCompare(a.erfasst_am || '')).slice(0, 3);
   $('#main').innerHTML = `
   <section class="card hero" data-start>
@@ -482,12 +493,14 @@ function renderErfassen() {
   <section class="card" data-capture hidden></section>
   ${fristenHtml(fristen())}
   ${unbez.length ? `<button class="card notice" data-offen>${unbez.length} offene Rechnung${unbez.length > 1 ? 'en' : ''} · ${EUR.format(unbez.reduce((s, b) => s + b.betrag, 0))}${ueberf ? ` – davon ${ueberf} überfällig` : ''} →</button>` : ''}
+  ${weg ? `<button class="card notice" data-weg>${weg} Firmenbeleg${weg > 1 ? 'e sind' : ' ist'} älter als ${FIRMA_MONATE} Monate und ${weg > 1 ? 'können' : 'kann'} weg →</button>` : ''}
   ${offen ? `<button class="card notice" data-pruefen>${offen} Beleg${offen > 1 ? 'e' : ''} aus Gmail warten auf deine Prüfung →</button>` : ''}
   ${recent.length ? `<p class="section-title">Zuletzt erfasst</p><div class="list" style="margin-top:8px">${recent.map(cardHtml).join('')}</div>` : ''}`;
   $$('[data-in]').forEach(i => i.addEventListener('change', e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) handleFiles(files); }));
   $('[data-manual]').onclick = () => { S.capture = { pages: [], run: 0, manual: true }; showCapture(); fillCapture({ personen: S.personen.slice(0, 1) }); };
-  const of = $('[data-offen]'); if (of) of.onclick = () => { Object.assign(S.filter, { q: '', zeitraum: 'alle', kat: '', person: '', pruefen: false, garantie: false, offen: true, steuer: false, erst: false }); go('archiv'); };
-  const pr = $('[data-pruefen]'); if (pr) pr.onclick = () => { Object.assign(S.filter, { q: '', zeitraum: 'alle', kat: '', person: '', pruefen: true, garantie: false, offen: false, steuer: false, erst: false }); go('archiv'); };
+  const of = $('[data-offen]'); if (of) of.onclick = () => { Object.assign(S.filter, { q: '', zeitraum: 'alle', kat: '', person: '', pruefen: false, garantie: false, offen: true, steuer: false, erst: false, firma: false, weg: false }); go('archiv'); };
+  const pr = $('[data-pruefen]'); if (pr) pr.onclick = () => { Object.assign(S.filter, { q: '', zeitraum: 'alle', kat: '', person: '', pruefen: true, garantie: false, offen: false, steuer: false, erst: false, firma: false, weg: false }); go('archiv'); };
+  const wg = $('[data-weg]'); if (wg) wg.onclick = () => { Object.assign(S.filter, { q: '', zeitraum: 'alle', kat: '', person: '', pruefen: false, garantie: false, offen: false, steuer: false, erst: false, firma: false, weg: true }); go('archiv'); };
   wireList($('#main'));
   $$('[data-open]', $('#main')).forEach(r => r.onclick = () => openDetail(r.dataset.open));
 }
@@ -702,6 +715,8 @@ function filtered() {
     if (f.offen && b.bezahlt !== false) return false;
     if (f.steuer && !b.steuer) return false;
     if (f.erst && !(b.retoure && b.erstattung_status === 'offen')) return false;
+    if (f.firma && !istFirma(b)) return false;
+    if (f.weg && !kannWeg(b)) return false;
     if (terms.length) {
       const hay = [b.haendler, b.produkte, b.notiz, b.kategorie, b.personen, numDe(b.betrag), fmtDate(b.datum)].join(' ').toLowerCase();
       return terms.every(t => hay.includes(t));
@@ -721,6 +736,7 @@ function renderArchiv() {
   const offen = S.belege.filter(b => b.status === 'zu prüfen').length;
   const unbezahlt = S.belege.filter(b => b.bezahlt === false).length;
   const erstOffen = S.belege.filter(b => b.retoure && b.erstattung_status === 'offen').length;
+  const weg = S.belege.filter(kannWeg).length;
   $('#main').innerHTML = `
   <div class="search">${ICON.search}<input type="search" placeholder="Händler, Produkt, Notiz, Betrag …" value="${esc(f.q)}" data-q></div>
   <div class="filters">
@@ -734,6 +750,8 @@ function renderArchiv() {
     <button class="chip ${f.steuer ? 'on' : ''}" data-c="steuer">Steuerrelevant</button>
     ${erstOffen ? `<button class="chip ${f.erst ? 'on' : ''}" data-c="erst">Erstattung offen (${erstOffen})</button>` : ''}
     <button class="chip ${f.garantie ? 'on' : ''}" data-c="garantie">Garantie aktiv</button>
+    <button class="chip ${f.firma ? 'on' : ''}" data-c="firma">Firma zahlt</button>
+    ${weg || f.weg ? `<button class="chip ${f.weg ? 'on' : ''}" data-c="weg">Aufbewahrung abgelaufen${weg ? ' (' + weg + ')' : ''}</button>` : ''}
   </div>
   <div data-results></div>`;
   $('[data-q]').addEventListener('input', e => { f.q = e.target.value; renderResults(); });
@@ -743,7 +761,8 @@ function renderArchiv() {
 }
 function renderResults() {
   const list = filtered();
-  const sum = list.reduce((s, b) => s + netto(b), 0);
+  const zaehlt = b => !istFirma(b) || S.filter.firma || S.filter.weg;
+  const sum = list.reduce((s, b) => s + (zaehlt(b) ? netto(b) : 0), 0);
   $('#subtitle').textContent = `${list.length} Beleg${list.length === 1 ? '' : 'e'} · ${EUR.format(sum)}`;
   const box = $('[data-results]');
   if (!list.length) {
@@ -755,11 +774,25 @@ function renderResults() {
     const k = (b.datum || '').slice(0, 7);
     let g = groups[groups.length - 1];
     if (!g || g.k !== k) { g = { k, items: [], sum: 0 }; groups.push(g); }
-    g.items.push(b); g.sum += netto(b);
+    g.items.push(b); g.sum += zaehlt(b) ? netto(b) : 0;
   });
-  box.innerHTML = groups.map(g => `<div class="month"><span>${g.k ? MONATE_LANG[+g.k.slice(5) - 1] + ' ' + g.k.slice(0, 4) : 'Ohne Datum'}</span><span>${EUR.format(g.sum)}</span></div>
+  const delBtn = S.filter.weg ? `<div class="card notice" style="text-align:left"><p style="margin:0 0 10px">Diese ${list.length} Firmenbeleg${list.length === 1 ? ' ist' : 'e sind'} älter als ${FIRMA_MONATE} Monate und ${list.length === 1 ? 'kann' : 'können'} weg.</p><button class="btn" data-delweg>Alle ${list.length} löschen</button></div>` : '';
+  box.innerHTML = delBtn + groups.map(g => `<div class="month"><span>${g.k ? MONATE_LANG[+g.k.slice(5) - 1] + ' ' + g.k.slice(0, 4) : 'Ohne Datum'}</span><span>${EUR.format(g.sum)}</span></div>
     <div class="list">${g.items.map(cardHtml).join('')}</div>`).join('');
   wireList(box);
+  const dw = $('[data-delweg]', box);
+  if (dw) dw.onclick = async () => {
+    const del = list.filter(kannWeg).map(b => b.id);
+    if (!del.length) return;
+    if (!confirm(`${del.length} Firmenbeleg${del.length > 1 ? 'e' : ''} löschen? Die Dateien wandern in den Drive-Papierkorb (dort noch 30 Tage wiederherstellbar).`)) return;
+    busy('Wird gelöscht …');
+    try {
+      await api.deleteReceipts(del);
+      S.belege = S.belege.filter(x => !del.includes(x.id)); persist();
+      S.filter.weg = false;
+      busy(false); toast(`${del.length} Beleg${del.length > 1 ? 'e' : ''} gelöscht`); renderArchiv();
+    } catch (e) { busy(false); toast('Fehler: ' + errMsg(e), 'err'); }
+  };
 }
 function cardHtml(b) {
   const heute = todayIso(); const badges = [];
@@ -770,6 +803,7 @@ function cardHtml(b) {
   if (b.retoure) badges.push(`<span class="badge ${b.erstattung_status === 'offen' ? 'warn' : ''}">Retoure ${b.retoure}${b.erstattung_status === 'offen' ? ' · Erstattung offen' : ''}</span>`);
   if (b.bezahlt === false) badges.push(`<span class="badge warn">Offen${b.faellig_am ? ' · fällig ' + fmtDate(b.faellig_am) : ''}</span>`);
   if (b.steuer) badges.push(`<span class="badge">${esc(STEUER_KURZ[b.steuer] || 'Steuer')}</span>`);
+  if (istFirma(b)) badges.push(kannWeg(b) ? '<span class="badge warn">Firma · kann weg</span>' : `<span class="badge">Firma${b.datum ? ' · aufbewahren bis ' + fmtDate(aufbewahrenBis(b)) : ''}</span>`);
   if (b.original_aufheben) badges.push('<span class="badge">Original</span>');
   if (b.inventar) badges.push('<span class="badge">Inventar</span>');
   if (b.quelle === 'Gmail') badges.push('<span class="badge">Gmail</span>');
@@ -854,7 +888,9 @@ function years() {
 }
 function renderDashboard() {
   const D = S.dash, now = new Date();
-  const rowsAll = S.belege.filter(b => (b.datum || '').startsWith(String(D.jahr)) && (!D.person || personList(b.personen).includes(D.person)));
+  const rowsJahr = S.belege.filter(b => (b.datum || '').startsWith(String(D.jahr)) && (!D.person || personList(b.personen).includes(D.person)));
+  const rowsAll = rowsJahr.filter(b => !istFirma(b));
+  const firmaSum = rowsJahr.filter(istFirma).reduce((s, b) => s + netto(b), 0);
   const rows = rowsAll.filter(b => !D.hidden.has(b.kategorie));
   const allKats = [...S.kategorien, ...new Set(rowsAll.map(b => b.kategorie).filter(k => !S.kategorien.includes(k)))];
   const katSum = {}; rowsAll.forEach(b => katSum[b.kategorie] = (katSum[b.kategorie] || 0) + netto(b));
@@ -885,6 +921,7 @@ function renderDashboard() {
     <button class="chip ${nHidden ? '' : 'on'}" data-katall>Alle</button>
     ${allKats.map(k => `<button class="chip katchip ${D.hidden.has(k) ? 'off' : 'on'}" data-kt="${esc(k)}" aria-pressed="${!D.hidden.has(k)}"><i style="background:${katColor(k)}"></i>${esc(k)}${katSum[k] ? '' : ' <small>–</small>'}</button>`).join('')}
   </div>
+  ${firmaSum ? `<p class="hint" style="margin:-2px 2px 10px">Nicht mitgezählt: ${EUR.format(firmaSum)} Firmenbelege (z. B. Tanken).</p>` : ''}
   ${nHidden ? `<p class="hint" style="margin:-2px 2px 10px">${nHidden} Kategorie${nHidden > 1 ? 'n' : ''} ausgeblendet – alle Zahlen unten ohne diese.</p>` : ''}
   <div class="kpis">
     <div class="kpi"><small>Ausgaben ${D.jahr}</small><b>${EUR0.format(total)}</b></div>
@@ -929,7 +966,7 @@ function renderDashboard() {
   $$('[data-m]').forEach(r => r.addEventListener('click', () => { const m = +r.dataset.m; D.monat = D.monat === m ? null : m; renderDashboard(); }));
   const am = $('[data-allm]'); if (am) am.onclick = () => { D.monat = null; renderDashboard(); };
   $$('[data-kat]').forEach(r => r.onclick = () => {
-    Object.assign(S.filter, { q: '', kat: r.dataset.kat, person: D.person, pruefen: false, garantie: false, offen: false, steuer: false, erst: false,
+    Object.assign(S.filter, { q: '', kat: r.dataset.kat, person: D.person, pruefen: false, garantie: false, offen: false, steuer: false, erst: false, firma: false, weg: false,
       zeitraum: D.monat == null ? String(D.jahr) : `${D.jahr}-${pad(D.monat + 1)}` });
     go('archiv');
   });

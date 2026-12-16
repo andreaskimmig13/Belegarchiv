@@ -7,7 +7,7 @@
  * Einmalig ausführen: setup()
  */
 
-const APP_VERSION = '1.10.1';
+const APP_VERSION = '1.11.0';
 
 const CFG = {
   ROOT_FOLDER: 'Belegarchiv',
@@ -36,20 +36,24 @@ const COLS = [
   'garantie_bis', 'rueckgabe_bis', 'original_aufheben', 'inventar',
   'status', 'quelle', 'datei_id', 'datei_name', 'mime', 'notiz',
   'kalender_ids', 'gmail_id', 'bezahlt', 'faellig_am', 'bestellnummer', 'dokumentart',
-  'retoure', 'erstattet', 'erstattung_status', 'retoure_am', 'erstattungen'
+  'retoure', 'erstattet', 'erstattung_status', 'retoure_am', 'erstattungen', 'firma'
 ];
 
 const EDITABLE = [
   'datum', 'haendler', 'betrag', 'waehrung', 'kategorie', 'personen', 'produkte',
   'zahlungsart', 'steuer', 'lohnanteil', 'garantie_bis', 'rueckgabe_bis',
   'original_aufheben', 'inventar', 'status', 'notiz', 'bezahlt', 'faellig_am', 'bestellnummer', 'dokumentart',
-  'retoure', 'erstattet', 'erstattung_status', 'retoure_am'
+  'retoure', 'erstattet', 'erstattung_status', 'retoure_am', 'firma'
 ];
 
 /* Dokumentarten, die als Kaufbeleg übernommen werden – in Rangfolge (Rechnung ist am wertvollsten) */
 const BELEG_ARTEN = ['rechnung', 'quittung', 'zahlungsbestaetigung', 'bestellbestaetigung'];
 
 const STEUER_ARTEN = ['Handwerker/haushaltsnah', 'Kinderbetreuung'];
+
+/* Firmenbelege: zählen nicht zu den eigenen Ausgaben. Spalte „firma“: ja / nein / leer (leer = automatisch nach Kategorie) */
+const FIRMA_KATEGORIE = 'Tanken';
+function istFirma_(r) { return r.firma === 'ja' || (r.firma !== 'nein' && r.kategorie === FIRMA_KATEGORIE); }
 
 const DEFAULT_PERSONEN = ['Ich']; // nur Vorbelegung beim allerersten Einrichten; danach in der App unter Mehr → Einstellungen
 const DEFAULT_KATEGORIEN = [
@@ -760,6 +764,7 @@ function deleteReceipts(ids) {
 
 function ensureHeader_() {
   const sh = sheet_();
+  if (sh.getMaxColumns() < COLS.length) sh.insertColumnsAfter(sh.getMaxColumns(), COLS.length - sh.getMaxColumns()); // Platz für neue Spalten
   const cur = sh.getRange(1, 1, 1, COLS.length).getValues()[0];
   if (cur.join('|') !== COLS.join('|')) sh.getRange(1, 1, 1, COLS.length).setValues([COLS]).setFontWeight('bold');
 }
@@ -830,9 +835,9 @@ function exportJahr(jahr) {
   jahr = String(jahr);
   const rows = getAllRows_().filter(r => r.datum.indexOf(jahr) === 0).sort((a, b) => a.datum.localeCompare(b.datum));
   const csv = toCsv_(
-    ['Datum', 'Händler', 'Betrag', 'Retoure', 'Erstattet', 'Netto', 'Kategorie', 'Für wen', 'Produkte', 'Zahlungsart', 'Bezahlt', 'Fällig am', 'Steuer', 'Lohnanteil', 'Garantie bis', 'Notiz', 'Quelle'],
+    ['Datum', 'Händler', 'Betrag', 'Retoure', 'Erstattet', 'Netto', 'Kategorie', 'Für wen', 'Produkte', 'Zahlungsart', 'Bezahlt', 'Fällig am', 'Steuer', 'Lohnanteil', 'Garantie bis', 'Firma zahlt', 'Notiz', 'Quelle'],
     rows.map(r => [fmtDE_(r.datum), r.haendler, de_(r.betrag), r.retoure, r.erstattet == null ? '' : de_(r.erstattet), de_(netto_(r)), r.kategorie, r.personen, r.produkte, r.zahlungsart,
-      r.bezahlt ? 'ja' : 'nein', fmtDE_(r.faellig_am), r.steuer, r.lohnanteil == null ? '' : de_(r.lohnanteil), fmtDE_(r.garantie_bis), r.notiz, r.quelle])
+      r.bezahlt ? 'ja' : 'nein', fmtDE_(r.faellig_am), r.steuer, r.lohnanteil == null ? '' : de_(r.lohnanteil), fmtDE_(r.garantie_bis), istFirma_(r) ? 'ja' : '', r.notiz, r.quelle])
   );
   return writeExports_('Alle_Belege_' + jahr, csv, null, rows.length);
 }
@@ -993,6 +998,7 @@ function pick_(data) {
     if (k === 'betrag') v = num_(v);
     if (k === 'lohnanteil' || k === 'erstattet') v = (v === '' || v == null) ? null : num_(v);
     if (k === 'original_aufheben' || k === 'inventar' || k === 'bezahlt') v = !!v;
+    if (k === 'firma') v = (v === true || v === 'ja') ? 'ja' : 'nein';
     if (typeof v === 'string') v = v.trim();
     o[k] = v;
   });
